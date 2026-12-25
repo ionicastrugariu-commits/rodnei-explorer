@@ -1,4 +1,4 @@
-"""Desenează iconița aplicației la dimensiunile cerute de Android și iOS."""
+"""Desenează iconița aplicației la dimensiunile cerute de Android, iOS și web."""
 import pathlib
 from PIL import Image, ImageDraw
 
@@ -15,3 +15,5 @@ for path in targets:
     with Image.open(path) as old:
         size = old.size
     icon.resize(size, Image.LANCZOS).save(path)
+for size in (180, 192, 512):
+    icon.resize((size, size), Image.LANCZOS).save(root / f"web/icons/Icon-{size}.png")

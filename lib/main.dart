@@ -1,10 +1,12 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'device_phone.dart' if (dart.library.js_interop) 'device_browser.dart';
 import 'map_data.dart';
 import 'map_screen.dart';
 import 'navigator_model.dart';
-import 'track_store.dart';
+import 'track_store_file.dart'
+    if (dart.library.js_interop) 'device_browser.dart';
 
 void main() => runApp(const RodneiApp());
 
@@ -35,9 +37,12 @@ class _LoaderState extends State<_Loader> {
   Future<(MapData, NavigatorModel)> _load() async {
     final (data, store) = await (
       MapData.load(rootBundle),
-      TrackStore.open(),
+      openTrackStore(),
     ).wait;
-    return (data, NavigatorModel(data.terrain, store));
+    return (
+      data,
+      await NavigatorModel.open(data.terrain, store, createDevice()),
+    );
   }
 
   @override

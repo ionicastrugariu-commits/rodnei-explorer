@@ -1,10 +1,12 @@
 import 'dart:io';
-import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:idb_shim/idb_client_memory.dart';
 import 'package:latlong2/latlong.dart';
+import 'package:rodnei_explorer/device.dart';
 import 'package:rodnei_explorer/geo.dart';
 import 'package:rodnei_explorer/gpx.dart';
 import 'package:rodnei_explorer/map_data.dart';
@@ -12,14 +14,39 @@ import 'package:rodnei_explorer/navigator_model.dart';
 import 'package:rodnei_explorer/off_route.dart';
 import 'package:rodnei_explorer/route_planner.dart';
 import 'package:rodnei_explorer/track_store.dart';
+import 'package:rodnei_explorer/track_store_file.dart';
+import 'package:rodnei_explorer/track_store_idb.dart';
 
 TrailEdge edge(int a, int b, List<LatLng> points, {bool winter = false}) =>
     TrailEdge(a: a, b: b, kind: TrailKind.path, points: points, winter: winter);
 
-Position position(LatLng p, {double accuracy = 5}) => Position(
+class FakeDevice extends Device {
+  final alerts = <String>[];
+  bool awake = false;
+
+  @override
+  bool get worksInBackground => false;
+  @override
+  final offline = ValueNotifier<OfflineState>(const OfflineReady());
+  @override
+  Stream<double> get headings => const Stream.empty();
+  @override
+  LocationSettings locationSettings({
+    required bool recording,
+    required bool following,
+  }) => const LocationSettings();
+  @override
+  Future<void> prepareAlerts() async {}
+  @override
+  Future<void> alert(String title, String body) async => alerts.add(body);
+  @override
+  void keepAwake(bool on) => awake = on;
+}
+
+Position position(LatLng p, {double accuracy = 5, int second = 0}) => Position(
   latitude: p.latitude,
   longitude: p.longitude,
-  timestamp: DateTime(2026, 7, 1, 10),
+  timestamp: DateTime(2026, 7, 1, 10, 0, second),
   accuracy: accuracy,
   altitude: 0,
   altitudeAccuracy: 0,
@@ -37,6 +64,13 @@ void main() {
   group('datele hărții', () {
     test('acoperă toată zona cu dale', () {
       expect(data.tiles.length, greaterThan(700));
+    });
+
+    test('dau fiecărei dale un buffer propriu, cerut de Safari', () {
+      final bytes = data.tiles.tile(10, 582, 357)!.bytes;
+      expect(bytes.buffer.lengthInBytes, bytes.length);
+      expect(String.fromCharCodes(bytes.sublist(8, 12)), 'WEBP');
+      expect(data.tiles.tile(10, 0, 0), isNull);
     });
 
     // Modelul de 30 m rotunjește vârfurile ascuțite cu până la 45 m.
@@ -188,52 +222,117 @@ void main() {
     });
   });
 
-  group('înregistrarea', () {
-    late Directory dir;
-    setUp(() => dir = Directory.systemTemp.createTempSync('rodnei'));
-    tearDown(() => dir.deleteSync(recursive: true));
+  for (final web in [false, true]) {
+    group(web ? 'stocarea web' : 'stocarea în fișiere', () {
+      late Directory dir;
+      late TrackStore store;
+      setUp(() async {
+        dir = Directory.systemTemp.createTempSync('rodnei');
+        store = web
+            ? await IdbTrackStore.open(newIdbFactoryMemory())
+            : FileTrackStore(dir);
+      });
+      tearDown(() => dir.deleteSync(recursive: true));
 
-    test('se recuperează după oprire, chiar cu ultima linie trunchiată', () {
-      final store = TrackStore(dir)
-        ..append(const TrackPoint(LatLng(47.5, 24.6), elevation: 1500))
-        ..append(const TrackPoint(LatLng(47.51, 24.6)));
-      File('${dir.path}/in_curs.jsonl')
-          .writeAsStringSync('[47.5', mode: FileMode.append);
-      expect(store.readActive(), hasLength(2));
-      final model = NavigatorModel(data.terrain, store);
-      expect(model.hasUnfinished, isTrue);
+      test('păstrează punctele înregistrării în curs, în ordine', () async {
+        final time = DateTime(2026, 7, 1, 9);
+        await store.append(
+          TrackPoint(const LatLng(47.5, 24.6), elevation: 1500, time: time),
+        );
+        await store.append(const TrackPoint(LatLng(47.51, 24.6)));
+        final points = await store.readActive();
+        expect(points.map((p) => p.point.latitude), [47.5, 47.51]);
+        expect(points.first.elevation, 1500);
+        expect(points.first.time, time);
+        expect(points.last.elevation, isNull);
+        await store.clearActive();
+        expect(await store.readActive(), isEmpty);
+      });
+
+      test('salvează, listează și șterge trasee', () async {
+        const track = GpxTrack('T', [
+          TrackPoint(LatLng(47.5, 24.6)),
+          TrackPoint(LatLng(47.51, 24.6)),
+        ]);
+        await store.save(track, DateTime(2026, 7, 1, 8, 5));
+        await store.save(track, DateTime(2026, 7, 2, 8, 5));
+        expect(await store.list(), [
+          '2026-07-02_08-05-00',
+          '2026-07-01_08-05-00',
+        ]);
+        final text = await store.read('2026-07-01_08-05-00');
+        expect(parseGpx(text).points, hasLength(2));
+        await store.delete('2026-07-01_08-05-00');
+        expect(await store.list(), ['2026-07-02_08-05-00']);
+      });
+    });
+  }
+
+  group('navigația', () {
+    const a = LatLng(47.55, 24.60);
+    const b = LatLng(47.55, 24.62);
+    late TrackStore store;
+    late FakeDevice device;
+    setUp(() async {
+      store = await IdbTrackStore.open(newIdbFactoryMemory());
+      device = FakeDevice();
     });
 
-    test('salvează un GPX care se poate reciti', () async {
-      final store = TrackStore(dir);
-      const track = GpxTrack('T', [
-        TrackPoint(LatLng(47.5, 24.6)),
-        TrackPoint(LatLng(47.51, 24.6)),
-      ]);
-      await store.save(track, DateTime(2026, 7, 1, 8, 5));
-      expect(store.list(), hasLength(1));
-      expect(
-        parseGpx(store.list().single.readAsStringSync()).points,
-        hasLength(2),
-      );
-    });
+    test(
+      'recuperează înregistrarea, chiar cu ultima linie trunchiată',
+      () async {
+        final dir = Directory.systemTemp.createTempSync('rodnei');
+        addTearDown(() => dir.deleteSync(recursive: true));
+        final files = FileTrackStore(dir);
+        await files.append(const TrackPoint(a));
+        await files.append(const TrackPoint(b));
+        File('${dir.path}/in_curs.jsonl')
+            .writeAsStringSync('[47.5', mode: FileMode.append);
+        final model = await NavigatorModel.open(data.terrain, files, device);
+        expect(model.hasUnfinished, isTrue);
+        expect(model.recorded, hasLength(2));
+      },
+    );
 
     test('urmărește traseul și semnalează abaterea', () async {
-      final model = NavigatorModel(data.terrain, TrackStore(null));
-      const a = LatLng(47.55, 24.60);
-      const b = LatLng(47.55, 24.62);
+      final model = NavigatorModel(data.terrain, store, device);
       model.onPosition(position(a));
-      // Canalele native lipsesc în teste; follow raportează asta în `problem`.
+      // Canalul GPS lipsește în teste; `start` raportează asta în `problem`.
       await model.follow(FollowedRoute('T', const [a, b], data.terrain));
+      expect(device.awake, isTrue);
       expect(model.remaining, closeTo(distanceBetween(a, b), 1));
       model.onPosition(position(const LatLng(47.55, 24.61)));
       expect(model.remaining, closeTo(distanceBetween(a, b) / 2, 2));
       const lost = LatLng(47.553, 24.61);
       model.onPosition(position(lost));
       expect(model.offRoute, isFalse);
+      expect(device.alerts, isEmpty);
       model.onPosition(position(lost));
       expect(model.offRoute, isTrue);
+      expect(device.alerts, hasLength(1));
       expect(model.routeDistance, closeTo(333, 5));
+      await model.stopFollowing();
+      expect(device.awake, isFalse);
+    });
+
+    test('înregistrează, anunță pauzele și salvează', () async {
+      final model = NavigatorModel(data.terrain, store, device);
+      await model.startRecording();
+      model.onPosition(position(a));
+      model.onPosition(position(const LatLng(47.55, 24.605), second: 30));
+      expect(model.takeGap(), isNull);
+      // Citire imprecisă: nu intră în traseu.
+      model.onPosition(position(b, accuracy: 90, second: 40));
+      expect(model.recorded, hasLength(2));
+      model.onPosition(position(b, second: 240));
+      expect(model.takeGap(), const Duration(seconds: 200));
+      expect(model.takeGap(), isNull);
+      expect(await model.stopRecording(), isTrue);
+      expect(model.recorded, isEmpty);
+      expect(await store.readActive(), isEmpty);
+      final saved = await store.read((await store.list()).single);
+      expect(parseGpx(saved).points, hasLength(3));
+      expect(device.awake, isFalse);
     });
   });
 

@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="ro">
+<head>
+  <base href="$FLUTTER_BASE_HREF">
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Hartă offline pentru Munții Rodnei">
+  <meta name="theme-color" content="#2E5E3E">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Rodnei">
+  <link rel="apple-touch-icon" href="icons/Icon-180.png">
+  <link rel="icon" type="image/png" href="icons/Icon-192.png">
+  <link rel="manifest" href="manifest.json">
+  <title>Rodnei Explorer</title>
+  <style>
+    body { margin: 0; background: #e6e4d6; font-family: system-ui, sans-serif; color: #2e5e3e; }
+    #loading { position: fixed; inset: 0; display: grid; place-content: center; text-align: center; padding: 24px; }
+  </style>
+</head>
+<body>
+  <div id="loading"><h1>Rodnei Explorer</h1><p id="status">Se încarcă harta…</p></div>
+  <script>
+    addEventListener('flutter-first-frame', () => document.getElementById('loading').remove());
+  </script>
+  <script src="flutter_bootstrap.js" async
+    onerror="document.getElementById('status').textContent = 'Aplicația nu s-a putut încărca. Verifică internetul și încearcă din nou.'"></script>
+</body>
+</html>

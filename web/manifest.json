@@ -1,0 +1,17 @@
+{
+  "id": "./",
+  "name": "Rodnei Explorer",
+  "short_name": "Rodnei",
+  "description": "Hartă offline pentru Munții Rodnei",
+  "lang": "ro",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#e6e4d6",
+  "theme_color": "#2e5e3e",
+  "icons": [
+    { "src": "icons/Icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/Icon-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}

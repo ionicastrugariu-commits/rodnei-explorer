@@ -1,5 +1,5 @@
 import 'dart:convert';
-import 'dart:io';
+import 'dart:async';
 import 'dart:math';
 
 import 'package:file_picker/file_picker.dart';
@@ -9,6 +9,7 @@ import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:share_plus/share_plus.dart';
 
+import 'device.dart';
 import 'geo.dart';
 import 'gpx.dart';
 import 'map_data.dart';
@@ -35,9 +36,12 @@ class _MapScreenState extends State<MapScreen> {
   late final _planner = RoutePlanner(widget.data.edges, widget.data.nodeCount);
   late final _trails = trailLines(widget.data.edges);
   bool _tracking = true;
+  bool _hideInstall = false;
+  bool _wasSaving = false;
   LatLng? _start;
 
   NavigatorModel get _model => widget.model;
+  Device get _device => widget.model.device;
 
   @override
   void initState() {
@@ -45,6 +49,7 @@ class _MapScreenState extends State<MapScreen> {
     _model
       ..addListener(_followPosition)
       ..start();
+    _device.offline.addListener(_announceOffline);
     if (_model.hasUnfinished) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _askUnfinished());
     }
@@ -53,6 +58,7 @@ class _MapScreenState extends State<MapScreen> {
   @override
   void dispose() {
     _model.removeListener(_followPosition);
+    _device.offline.removeListener(_announceOffline);
     _hits.dispose();
     _map.dispose();
     super.dispose();
@@ -63,11 +69,39 @@ class _MapScreenState extends State<MapScreen> {
     if (_tracking && here != null && mapBounds.contains(here)) {
       _map.move(here, _map.camera.zoom);
     }
+    final gap = _model.takeGap();
+    if (gap != null) {
+      _say(
+        'Aplicația nu a primit poziția timp de ${formatDuration(gap)}. '
+        'Bucata aceea lipsește din traseul înregistrat.',
+      );
+    }
+  }
+
+  void _announceOffline() {
+    final state = _device.offline.value;
+    if (state is OfflineSaving) _wasSaving = true;
+    if (state is OfflineReady && _wasSaving) {
+      _wasSaving = false;
+      // În Safari mesajul ar induce în eroare: aplicația instalată își
+      // salvează harta separat.
+      if (_device.needsInstall) return;
+      _say(
+        'Harta este salvată pe telefon. Aplicația pornește și fără internet.',
+      );
+    }
   }
 
   void _say(String text) => ScaffoldMessenger.of(context)
     ..hideCurrentSnackBar()
-    ..showSnackBar(SnackBar(content: Text(text)));
+    ..showSnackBar(
+      SnackBar(
+        content: Text(text),
+        behavior: SnackBarBehavior.floating,
+        // Loc liber pentru butoanele din dreapta.
+        margin: const EdgeInsets.fromLTRB(10, 0, 70, 24),
+      ),
+    );
 
   // --- Acțiuni ------------------------------------------------------------
 
@@ -93,13 +127,14 @@ class _MapScreenState extends State<MapScreen> {
       ),
     );
     if (resume ?? false) {
-      await _model.startRecording();
+      await _record();
     } else {
       await _finishRecording();
     }
   }
 
   void _locate() {
+    _device.requestCompass();
     final here = _model.location;
     if (here == null) {
       _say(_model.problem ?? 'Se caută semnal GPS. Stai sub cer liber.');
@@ -114,14 +149,28 @@ class _MapScreenState extends State<MapScreen> {
     _map.move(here, max(_map.camera.zoom, 15));
   }
 
+  Future<void> _record() async {
+    await _model.startRecording();
+    if (mounted && !_device.worksInBackground) {
+      _say(
+        'Ține aplicația deschisă și ecranul aprins. Cu ecranul stins, '
+        'înregistrarea și alerta se opresc.',
+      );
+    }
+  }
+
   Future<void> _finishRecording() async {
-    final file = await _model.stopRecording();
-    if (!mounted) return;
-    _say(
-      file == null
-          ? 'Nu s-au înregistrat destule puncte.'
-          : 'Traseul a fost salvat în „Trasee salvate”.',
-    );
+    try {
+      final saved = await _model.stopRecording();
+      if (!mounted) return;
+      _say(
+        saved
+            ? 'Traseul a fost salvat în „Trasee salvate”.'
+            : 'Nu s-au înregistrat destule puncte.',
+      );
+    } catch (e) {
+      if (mounted) _say('Traseul nu s-a putut salva: $e');
+    }
   }
 
   void _planTo(LatLng destination) {
@@ -255,7 +304,7 @@ class _MapScreenState extends State<MapScreen> {
                   : 'Marcaj: ${e.marks.map(markLabel).join(', ')}',
               if (e.winter) 'Traseu de iarnă, nu e folosit la calculul rutei',
               'Porțiune de ${formatDistance(stats.distance)}, '
-                  '↑ ${stats.ascent.round()} m, ↓ ${stats.descent.round()} m',
+                  '${_climb(stats)}',
             ].join('\n'),
           ),
         ),
@@ -347,68 +396,78 @@ class _MapScreenState extends State<MapScreen> {
   }
 
   void _savedSheet() {
+    final store = _model.store;
     showModalBottomSheet<void>(
       context: context,
       builder: (sheet) => StatefulBuilder(
-        builder: (context, refresh) {
-          final files = _model.store.list();
-          if (files.isEmpty) {
-            return const SafeArea(
-              child: ListTile(title: Text('Nu ai încă trasee salvate.')),
-            );
-          }
-          return SafeArea(
-            child: ListView(
-              shrinkWrap: true,
-              children: [
-                for (final f in files)
-                  ListTile(
-                    title: Text(_fileTitle(f)),
-                    onTap: () {
-                      Navigator.pop(sheet);
-                      try {
-                        _followGpx(parseGpx(f.readAsStringSync()));
-                      } on FormatException catch (e) {
-                        _say(e.message);
-                      }
-                    },
-                    trailing: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Builder(
-                          builder: (context) => IconButton(
-                            tooltip: 'Trimite',
-                            icon: const Icon(Icons.share),
-                            onPressed: () => _share(context, f),
+        builder: (context, refresh) => SafeArea(
+          child: FutureBuilder(
+            future: store.list(),
+            builder: (context, snapshot) {
+              if (snapshot.hasError) {
+                return ListTile(
+                  title: Text('Traseele nu se pot citi: ${snapshot.error}'),
+                );
+              }
+              final names = snapshot.data;
+              if (names == null) return const LinearProgressIndicator();
+              if (names.isEmpty) {
+                return const ListTile(
+                  title: Text('Nu ai încă trasee salvate.'),
+                );
+              }
+              return ListView(
+                shrinkWrap: true,
+                children: [
+                  for (final name in names)
+                    ListTile(
+                      title: Text(_trackTitle(name)),
+                      onTap: () async {
+                        Navigator.pop(sheet);
+                        try {
+                          _followGpx(parseGpx(await store.read(name)));
+                        } catch (e) {
+                          if (mounted) _say('Traseul nu se poate deschide: $e');
+                        }
+                      },
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Builder(
+                            builder: (context) => IconButton(
+                              tooltip: 'Trimite',
+                              icon: const Icon(Icons.share),
+                              onPressed: () => _share(context, name),
+                            ),
                           ),
-                        ),
-                        IconButton(
-                          tooltip: 'Șterge',
-                          icon: const Icon(Icons.delete_outline),
-                          onPressed: () async {
-                            if (await _confirmDelete(f)) {
-                              f.deleteSync();
-                              if (context.mounted) refresh(() {});
-                            }
-                          },
-                        ),
-                      ],
+                          IconButton(
+                            tooltip: 'Șterge',
+                            icon: const Icon(Icons.delete_outline),
+                            onPressed: () async {
+                              if (await _confirmDelete(name)) {
+                                await store.delete(name);
+                                if (context.mounted) refresh(() {});
+                              }
+                            },
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
-              ],
-            ),
-          );
-        },
+                ],
+              );
+            },
+          ),
+        ),
       ),
     );
   }
 
-  Future<bool> _confirmDelete(File f) async =>
+  Future<bool> _confirmDelete(String name) async =>
       await showDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
           title: const Text('Ștergi traseul?'),
-          content: Text(_fileTitle(f)),
+          content: Text(_trackTitle(name)),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(context, false),
@@ -423,15 +482,28 @@ class _MapScreenState extends State<MapScreen> {
       ) ??
       false;
 
-  void _share(BuildContext button, File f) {
+  Future<void> _share(BuildContext button, String name) async {
     // iPad cere zona de unde pornește fereastra de partajare.
     final box = button.findRenderObject()! as RenderBox;
-    SharePlus.instance.share(
-      ShareParams(
-        files: [XFile(f.path, mimeType: 'application/gpx+xml')],
-        sharePositionOrigin: box.localToGlobal(Offset.zero) & box.size,
-      ),
-    );
+    final origin = box.localToGlobal(Offset.zero) & box.size;
+    try {
+      final data = utf8.encode(await _model.store.read(name));
+      await SharePlus.instance.share(
+        ShareParams(
+          files: [
+            XFile.fromData(
+              data,
+              name: '$name.gpx',
+              mimeType: 'application/gpx+xml',
+            ),
+          ],
+          fileNameOverrides: ['$name.gpx'],
+          sharePositionOrigin: origin,
+        ),
+      );
+    } catch (e) {
+      if (mounted) _say('Traseul nu se poate trimite: $e');
+    }
   }
 
   void _about() {
@@ -479,6 +551,12 @@ class _MapScreenState extends State<MapScreen> {
               builder: (context, _) => Column(
                 children: [
                   _StatusBar(_model),
+                  if (_device.needsInstall && !_hideInstall)
+                    _InstallCard(
+                      onClose: () => setState(() => _hideInstall = true),
+                    )
+                  else
+                    _OfflineCard(_device),
                   if (_model.offRoute) _OffRouteBanner(_model.routeDistance!),
                   Expanded(
                     child: Align(
@@ -602,7 +680,7 @@ class _MapScreenState extends State<MapScreen> {
         button(
           recording ? 'Oprește înregistrarea' : 'Înregistrează traseul',
           recording ? Icons.stop : Icons.fiber_manual_record,
-          recording ? _finishRecording : _model.startRecording,
+          recording ? _finishRecording : _record,
           color: recording ? _recordColor : null,
         ),
         button(
@@ -727,7 +805,7 @@ class _StatusBar extends StatelessWidget {
             'GPS ±${model.accuracy!.round()} m',
             if (heading != null) _direction(heading),
             if (model.recording)
-              '● ${formatDistance(pathLength([for (final p in model.recorded) p.point]))}',
+              'REC ${formatDistance(pathLength([for (final p in model.recorded) p.point]))}',
           ].join('   ');
     return Card(
       margin: EdgeInsets.zero,
@@ -737,6 +815,65 @@ class _StatusBar extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Pe iPhone, aplicația de pe ecranul principal are stocare proprie: harta
+/// trebuie salvată acolo, nu în Safari.
+class _InstallCard extends StatelessWidget {
+  const _InstallCard({required this.onClose});
+
+  final VoidCallback onClose;
+
+  @override
+  Widget build(BuildContext context) => Card(
+    margin: const EdgeInsets.only(top: 8),
+    child: ListTile(
+      title: const Text('Instalează înainte să pleci'),
+      subtitle: const Text(
+        'În Safari apasă Partajează, apoi „Adaugă la ecranul principal”. '
+        'Deschide aplicația de pe ecranul principal cât ai internet și '
+        'așteaptă mesajul că harta este salvată.',
+      ),
+      trailing: IconButton(
+        tooltip: 'Închide',
+        icon: const Icon(Icons.close),
+        onPressed: onClose,
+      ),
+    ),
+  );
+}
+
+class _OfflineCard extends StatelessWidget {
+  const _OfflineCard(this.device);
+
+  final Device device;
+
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder(
+    valueListenable: device.offline,
+    builder: (context, state, _) => switch (state) {
+      OfflineReady() || OfflineChecking() => const SizedBox.shrink(),
+      OfflineSaving(:final progress) => Card(
+        margin: const EdgeInsets.only(top: 8),
+        child: ListTile(
+          title: Text('Se salvează harta: ${(progress * 100).round()}%'),
+          subtitle: const Text('Nu închide aplicația și păstrează internetul.'),
+        ),
+      ),
+      OfflineFailed() => Card(
+        color: Theme.of(context).colorScheme.errorContainer,
+        margin: const EdgeInsets.only(top: 8),
+        child: ListTile(
+          title: const Text('Harta nu este salvată pe telefon'),
+          subtitle: const Text('Fără internet, aplicația nu va porni.'),
+          trailing: TextButton(
+            onPressed: device.retryOffline,
+            child: const Text('Reîncearcă'),
+          ),
+        ),
+      ),
+    },
+  );
 }
 
 class _OffRouteBanner extends StatelessWidget {
@@ -776,10 +913,7 @@ class _RoutePanel extends StatelessWidget {
       margin: EdgeInsets.zero,
       child: ListTile(
         onTap: onShow,
-        title: Text(
-          '${formatDistance(stats.distance)}   ↑ ${stats.ascent.round()} m   '
-          '↓ ${stats.descent.round()} m',
-        ),
+        title: Text('${formatDistance(stats.distance)}   ${_climb(stats)}'),
         subtitle: Text(
           [
             route.name,
@@ -798,11 +932,14 @@ class _RoutePanel extends StatelessWidget {
   }
 }
 
+// Fără săgeți: fontul inclus în varianta web nu le conține.
+String _climb(PathStats s) =>
+    '+${s.ascent.round()} m / \u2212${s.descent.round()} m';
+
 String _coordinates(LatLng p) =>
     '${p.latitude.toStringAsFixed(5)}, ${p.longitude.toStringAsFixed(5)}';
 
-String _fileTitle(File f) =>
-    f.uri.pathSegments.last.replaceAll('.gpx', '').replaceAll('_', ', ');
+String _trackTitle(String name) => name.replaceAll('_', ', ');
 
 String _direction(double heading) {
   const names = ['N', 'NE', 'E', 'SE', 'S', 'SV', 'V', 'NV'];

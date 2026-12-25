@@ -127,22 +127,36 @@ class PackTileProvider extends TileProvider {
     final count = data.getUint32(4, Endian.little);
     for (var i = 0; i < count; i++) {
       int field(int k) => data.getUint32(8 + 20 * i + 4 * k, Endian.little);
-      _tiles[(field(0), field(1), field(2))] = MemoryImage(
-        Uint8List.sublistView(data, field(3), field(3) + field(4)),
+      _packed[(field(0), field(1), field(2))] = Uint8List.sublistView(
+        data,
+        field(3),
+        field(3) + field(4),
       );
     }
   }
 
-  final _tiles = <(int, int, int), ImageProvider>{};
+  final _packed = <(int, int, int), Uint8List>{};
+  final _images = <(int, int, int), MemoryImage>{};
 
-  int get length => _tiles.length;
+  int get length => _packed.length;
 
   @override
-  ImageProvider getImage(TileCoordinates coordinates, TileLayer options) {
-    // Dalele au 512 px, deci zoomul fișierului este cu 1 sub cel al camerei.
-    final z = coordinates.z + options.zoomOffset.round();
-    return _tiles[(z, coordinates.x, coordinates.y)] ??
-        MemoryImage(TileProvider.transparentImage);
+  ImageProvider getImage(TileCoordinates coordinates, TileLayer options) =>
+      // Dalele au 512 px, deci zoomul fișierului este cu 1 sub cel al camerei.
+      tile(
+        coordinates.z + options.zoomOffset.round(),
+        coordinates.x,
+        coordinates.y,
+      ) ??
+      MemoryImage(TileProvider.transparentImage);
+
+  MemoryImage? tile(int z, int x, int y) {
+    final key = (z, x, y);
+    final packed = _packed[key];
+    if (packed == null) return null;
+    // Copia este necesară: în Safari, Flutter decodează tot buffer-ul din
+    // spatele listei, adică întregul pachet, nu doar dala.
+    return _images[key] ??= MemoryImage(Uint8List.fromList(packed));
   }
 }
 
