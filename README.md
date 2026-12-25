@@ -35,14 +35,21 @@ Publicarea se face automat pe GitHub Pages la fiecare modificare din `main`
 ```
 flutter pub get
 flutter test
-flutter build apk --release --target-platform android-arm64
+flutter build apk --release --target-platform android-arm,android-arm64
 python tools/build_web.py    # varianta web, în build/web
 flutter build ipa            # doar pe Mac, cu Xcode și cont Apple Developer
 ```
 
-APK-ul este semnat acum cu cheia de test a calculatorului pe care se compilează. Android
-acceptă o actualizare doar dacă are aceeași semnătură, deci înainte de distribuire trebuie
-[o cheie proprie](https://docs.flutter.dev/deployment/android#sign-the-app).
+### Cheia de semnare Android
+
+Android acceptă o actualizare doar dacă este semnată cu aceeași cheie. Înainte de
+`flutter build apk`, pune în dosarul `android/` cele două fișiere păstrate în afara repo-ului:
+
+- `rodnei-release.jks`, cheia;
+- `key.properties`, parola.
+
+Git le ignoră pe amândouă. **Nu le publica și nu le pierde:** fără ele, prietenii ar trebui să
+dezinstaleze aplicația la următoarea versiune și ar pierde traseele salvate.
 
 ## Regenerarea hărții
 
